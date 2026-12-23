@@ -368,6 +368,12 @@ struct ContextCacheOptions {
     // Restore reads go through Microsoft DirectStorage (Windows builds with NINFER_DIRECTSTORAGE);
     // any other build refuses it at load. A failed batch falls back to mapped reads.
     bool disk_kv_directstorage = false;
+    // --prefix-cache radix: index spilled page digests in a radix tree over token
+    // prefixes (SGLang-style) instead of probing the store by digest alone.
+    bool disk_kv_radix = false;
+    // --kv-tiered hot-ssd: restores promote page ids into a bounded hot LRU in front
+    // of the SSD store; stats count hot hits.
+    bool disk_kv_tiered_hot = false;
     // Retention for one long-lived conversation whose prompt only grows: a capture that extends a
     // resident the request matched exactly at that resident's frontier inherits the resident's
     // demand, so rolling the frontier forward is not valued against its own history. Off by
@@ -709,6 +715,9 @@ struct EngineOptions {
     // With Flash-Next GGUF, the limit includes elastic slots and workspace loans.
     // Disk residency there requires enough slots for the widest call.
     std::optional<std::uint64_t> expert_cache_bytes;
+    // Expert cache eviction policy (ExpertTierOptions::Policy): ClassLRU ranks experts into
+    // eight decaying-CRF classes (ik_llama.cpp / llama.cpp); false keeps the count policy.
+    bool expert_cache_classlru = false;
     HybridExpertOptions hybrid_experts;
     // Qwen3.8-Flash-Next only.
     NgramTableOptions ngram_table;
@@ -838,6 +847,9 @@ struct EngineOptions {
     // the KV format its release trained with, Flint its F16 cache and DeepSeek-V4.1 its only one
     // (BFloat16 names both); the other families keep kv_cache. options() report the storage.
     bool kv_cache_automatic = false;
+    // The first this many sparse-attention layers keep BF16 KV while the rest use kv_cache
+    // (--kv-dtype-skip-layers, vLLM-style). Qwen4Exp only.
+    std::uint32_t kv_dtype_skip_layers = 0;
     // Inkling 2 only: which keys and values the three passes of its looped core keep
     // (LoopKvCache). Anything but PerPass is lossy and never the default.
     LoopKvCache loop_kv = LoopKvCache::PerPass;

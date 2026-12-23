@@ -96,6 +96,8 @@ void ProgramImpl::open_disk_tier(const SequencePlanImpl& plan) {
         .state_page_stride   = state_bytes,
         .capacity_bytes      = static_cast<std::size_t>(capacity),
         .direct_storage      = plan.context_cache.disk_kv_directstorage,
+        .use_radix           = plan.context_cache.disk_kv_radix,
+        .tiered_hot          = plan.context_cache.disk_kv_tiered_hot,
     };
     try {
         disk_kv = std::make_unique<DiskKVBridge>(std::move(options));

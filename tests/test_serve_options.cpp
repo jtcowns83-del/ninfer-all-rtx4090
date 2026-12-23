@@ -1251,6 +1251,42 @@ int main() {
                              "--disk-kv-directstorage"})
                           .context_cache.disk_kv_directstorage,
                       "--disk-kv-directstorage did not reach serving options");
+    failures += check(parse({"ninfer-serve", "model.ninfer", "--disk-kv-path", "/tmp/l3",
+                             "--prefix-cache", "radix", "--kv-tiered", "hot-ssd"})
+                          .context_cache.disk_kv_radix &&
+                          parse({"ninfer-serve", "model.ninfer", "--disk-kv-path", "/tmp/l3",
+                                 "--prefix-cache", "radix", "--kv-tiered", "hot-ssd"})
+                              .context_cache.disk_kv_tiered_hot,
+                      "--prefix-cache radix / --kv-tiered hot-ssd did not reach serving options");
+    failures += check(!parse({"ninfer-serve", "model.ninfer", "--disk-kv-path", "/tmp/l3",
+                              "--prefix-cache", "hash", "--kv-tiered", "none"})
+                           .context_cache.disk_kv_radix &&
+                          !parse({"ninfer-serve", "model.ninfer", "--disk-kv-path", "/tmp/l3",
+                                  "--prefix-cache", "hash", "--kv-tiered", "none"})
+                               .context_cache.disk_kv_tiered_hot,
+                      "--prefix-cache hash / --kv-tiered none must stay off");
+    for (const auto& invalid : std::vector<std::vector<std::string>>{
+             {"ninfer-serve", "model.ninfer", "--prefix-cache", "radix"},
+             {"ninfer-serve", "model.ninfer", "--kv-tiered", "hot-ssd"},
+             {"ninfer-serve", "model.ninfer", "--disk-kv-path", "/tmp/l3", "--prefix-cache", "bogus"},
+             {"ninfer-serve", "model.ninfer", "--disk-kv-path", "/tmp/l3", "--kv-tiered", "bogus"},
+             {"ninfer-serve", "model.ninfer", "--kv-dtype-skip-layers", "-1"},
+             {"ninfer-serve", "model.ninfer", "--expert-cache-policy", "bogus"}}) {
+        bool rejected = false;
+        try {
+            (void)parse(invalid);
+        } catch (const std::invalid_argument&) { rejected = true; }
+        failures += check(rejected, "an invalid new disk-tier / KV / expert-cache flag was accepted");
+    }
+    failures += check(parse({"ninfer-serve", "model.ninfer", "--kv-dtype", "int8",
+                             "--kv-dtype-skip-layers", "4"})
+                          .kv_dtype_skip_layers == 4,
+                      "--kv-dtype-skip-layers did not reach serving options");
+    failures += check(parse({"ninfer-serve", "model.ninfer", "--expert-cache-policy", "classlru"})
+                          .expert_cache_classlru &&
+                          !parse({"ninfer-serve", "model.ninfer", "--expert-cache-policy", "count"})
+                               .expert_cache_classlru,
+                      "--expert-cache-policy did not reach serving options");
     failures += check(defaults.context_cache.disk_kv_path.empty() &&
                           !defaults.context_cache.disk_kv_restore &&
                           !defaults.context_cache.disk_kv_directstorage,

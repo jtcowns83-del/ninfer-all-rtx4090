@@ -110,6 +110,7 @@ struct ServeOptions {
     // Qwen3.8-Flash-Next: where the expert banks live, and where its n-gram table comes from.
     ExpertResidency expert_residency = ExpertResidency::Device;
     std::optional<std::uint64_t> expert_cache_bytes;
+    bool expert_cache_classlru = false; // --expert-cache-policy classlru (EngineOptions)
     HybridExpertOptions hybrid_experts;
     NgramTableOptions ngram_table;
     // Inkling 2 full-attention KV pool. Zero retains the per-sequence layout.
@@ -118,6 +119,7 @@ struct ServeOptions {
     std::optional<std::uint32_t> kv_resident_positions; // Flash-Next: --kv-resident
     KvCacheStorage kv_cache                = KvCacheStorage::BFloat16;
     bool kv_cache_automatic                = false; // no --kv-dtype (EngineOptions::kv_cache_automatic)
+    std::uint32_t kv_dtype_skip_layers     = 0; // --kv-dtype-skip-layers N (EngineOptions)
     LoopKvCache loop_kv                    = LoopKvCache::PerPass; // Inkling 2: --loop-kv
     LoopDepthOptions loop_depth; // --loop-adapter, --loop-passes, --loop-cd-omega, --loop-cd-ref
     SpeculativeOptions speculative;

@@ -91,6 +91,14 @@ void DiskKVBridge::clear() {
     for (Family& target : families_) {
         if (target.store != nullptr) { target.store->clear(); }
     }
+    {
+        std::lock_guard lock(hot_mutex_);
+        hot_.clear();
+        hot_index_.clear();
+    }
+    std::lock_guard lock(radix_mutex_);
+    radix_      = RadixPrefixCache{};
+    radix_ids_.clear();
 }
 
 void DiskKVBridge::worker_loop() {
@@ -237,6 +245,10 @@ bool DiskKVBridge::restore_page(const DiskKVIdentity& id, DiskKVKind kind,
     const Family& target = family(kind);
     const bool read      = target.store != nullptr && destination.size() == target.stride &&
                            target.store->read_page(id, destination);
+    if (read && promote_hot(id)) {
+        std::lock_guard lock(stats_mutex_);
+        ++stats_.hot_hits;
+    }
     std::lock_guard lock(stats_mutex_);
     if (read) {
         ++stats_.restores;
@@ -279,7 +291,10 @@ bool DiskKVBridge::restore_pages(std::span<const DiskKVIdentity> ids, DiskKVKind
     }
     if (direct_reader_ != nullptr && !ids.empty() &&
         restore_pages_direct(target, ids, destination)) {
+        std::uint64_t hot = 0;
+        for (const DiskKVIdentity& id : ids) { hot += promote_hot(id) ? 1U : 0U; }
         std::lock_guard lock(stats_mutex_);
+        stats_.hot_hits += hot;
         stats_.restores += ids.size();
         stats_.restore_bytes += destination.size();
         return true;
@@ -304,6 +319,9 @@ bool DiskKVBridge::restore_pages(std::span<const DiskKVIdentity> ids, DiskKVKind
     for (std::thread& reader : readers) { reader.join(); }
     std::lock_guard lock(stats_mutex_);
     if (intact.load()) {
+        std::uint64_t hot = 0;
+        for (const DiskKVIdentity& id : ids) { hot += promote_hot(id) ? 1U : 0U; }
+        stats_.hot_hits += hot;
         stats_.restores += ids.size();
         stats_.restore_bytes += destination.size();
     } else {
@@ -330,6 +348,50 @@ std::vector<std::uint32_t> DiskKVBridge::live_state_frontiers() const {
         if (id.frontier != 0) { frontiers.push_back(id.frontier); }
     }
     return frontiers;
+}
+
+void DiskKVBridge::radix_insert(std::span<const std::int32_t> tokens, const DiskKVIdentity& id) {
+    if (!options_.use_radix || tokens.empty()) { return; }
+    std::lock_guard lock(radix_mutex_);
+    radix_.insert(tokens, {id.lo, id.hi});
+    radix_ids_[{id.lo, id.hi}] = id;
+    radix_.evict_to(options_.radix_max_nodes);
+}
+
+std::optional<std::pair<std::size_t, DiskKVIdentity>> DiskKVBridge::radix_match(
+    std::span<const std::int32_t> tokens) const {
+    if (!options_.use_radix || tokens.empty()) { return std::nullopt; }
+    std::lock_guard lock(radix_mutex_);
+    auto [matched, node] = radix_.match(tokens);
+    if (node == nullptr) { return std::nullopt; }
+    radix_.unlock(node);
+    const auto found = radix_ids_.find({node->digest[0], node->digest[1]});
+    if (found == radix_ids_.end()) { return std::nullopt; }
+    {
+        std::lock_guard stats_lock(stats_mutex_);
+        ++stats_.radix_hits;
+    }
+    return std::pair{matched, found->second};
+}
+
+bool DiskKVBridge::promote_hot(const DiskKVIdentity& id) const {
+    if (!options_.tiered_hot || options_.hot_capacity == 0) { return false; }
+    std::lock_guard lock(hot_mutex_);
+    const auto found = hot_index_.find(id);
+    if (found != hot_index_.end()) {
+        hot_.erase(found->second);
+        hot_index_.erase(found);
+        hot_.push_back(id);
+        hot_index_.emplace(id, std::prev(hot_.end()));
+        return true;
+    }
+    hot_.push_back(id);
+    hot_index_.emplace(id, std::prev(hot_.end()));
+    while (hot_.size() > options_.hot_capacity) {
+        hot_index_.erase(hot_.front());
+        hot_.pop_front();
+    }
+    return false;
 }
 
 DiskKVBridgeStats DiskKVBridge::stats() const {

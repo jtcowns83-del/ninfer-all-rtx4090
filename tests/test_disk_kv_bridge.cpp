@@ -162,6 +162,30 @@ int main() {
             } catch (const std::runtime_error&) { refused = true; }
             check(refused, "a build without DirectStorage refuses to open a DirectStorage bridge");
         }
+        {
+            DiskKVBridge::Options tiered = options(root);
+            tiered.use_radix             = true;
+            tiered.tiered_hot            = true;
+            tiered.hot_capacity          = 1;
+            DiskKVBridge bridge(tiered);
+            check(bridge.spill_page_sync(id(11, 64), DiskKVKind::MainKV, main_page),
+                  "tiered bridge spills a page");
+            const std::vector<std::int32_t> prompt{10, 20, 30};
+            bridge.radix_insert(prompt, id(11, 64));
+            const auto hit = bridge.radix_match(std::vector<std::int32_t>{10, 20, 30, 40});
+            check(hit.has_value() && hit->first == 3 && hit->second == id(11, 64),
+                  "radix match finds the recorded prefix");
+            check(!bridge.radix_match(std::vector<std::int32_t>{99}).has_value(),
+                  "radix match misses an unknown prefix");
+            std::vector<std::byte> out(kMain);
+            check(bridge.restore_page(id(11, 64), DiskKVKind::MainKV, out) && out == main_page,
+                  "tiered restore reads the page");
+            check(bridge.restore_page(id(11, 64), DiskKVKind::MainKV, out),
+                  "second restore reads the page again");
+            const auto stats = bridge.stats();
+            check(stats.radix_hits == 1 && stats.hot_hits == 1,
+                  "radix and hot hits are counted");
+        }
         std::filesystem::remove_all(root);
     } catch (const std::exception& error) {
         std::cerr << "disk KV bridge test: " << error.what() << '\n';

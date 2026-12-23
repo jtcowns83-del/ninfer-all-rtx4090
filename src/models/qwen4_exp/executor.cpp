@@ -907,6 +907,8 @@ struct KvPlane {
 
 // One sequence's mutable state of one layer, on that layer's device.
 struct LayerState {
+    // The stored layer this state runs (LayerPlan::layer); UINT32_MAX for the MTP block.
+    std::uint32_t layer = UINT32_MAX;
     // Null for a private plane. Otherwise slot zero owns the
     // backing allocation and every sequence reads it through its own table.
     LayerState* backing = nullptr;
@@ -1524,6 +1526,7 @@ struct Executor::Impl {
     std::vector<float> draft_probabilities;
     std::uint32_t pages          = 0; // KV pages per sequence and attention layer
     PagedKVStorageLayout kv_layout;   // the planes of every sparse-attention layer's KV
+    PagedKVStorageLayout kv_layout_native; // BF16 planes for --kv-dtype-skip-layers layers
     PagedKVStorageLayout draft_kv_layout; // and of the MTP block's, which is never sealed
     std::uint32_t pooled_slots   = 0; // indexer blocks per sequence and attention layer
     // Streamed sparse-attention layers (options.kv_resident): each sequence's layer keeps
@@ -1898,6 +1901,8 @@ struct Executor::Impl {
         }
         kv_layout =
             paged_kv_storage_layout(options.kv_cache, static_cast<std::int32_t>(config.head_dim));
+        kv_layout_native = paged_kv_storage_layout(KvCacheStorage::BFloat16,
+                                                   static_cast<std::int32_t>(config.head_dim));
         draft_kv_layout = paged_kv_storage_layout(unsealed_kv_storage(options.kv_cache),
                                                   static_cast<std::int32_t>(config.head_dim));
         if (sealed_kv() && (options.kv_resident != 0 || options.kv_resident_when_short)) {
@@ -4091,10 +4096,13 @@ struct Executor::Impl {
 
     // The planes of the sparse-attention layers' KV storage, in LayerState::kv's order (K, V,
     // K scales, V scales), each a row width and dtype; absent scale planes have width 0. `draft`:
-    // the MTP block's.
+    // the MTP block's. A non-draft `layer` below options.kv_dtype_skip_layers keeps BF16 planes
+    // (--kv-dtype-skip-layers, vLLM-style); UINT32_MAX (the default) uses the main layout.
     [[nodiscard]] std::array<std::pair<std::int32_t, DType>, 4>
-    kv_planes(bool draft = false) const {
-        const PagedKVStorageLayout& layout = draft ? draft_kv_layout : kv_layout;
+    kv_planes(bool draft = false, std::uint32_t layer = UINT32_MAX) const {
+        const PagedKVStorageLayout& layout =
+            draft ? draft_kv_layout
+                  : (layer < options.kv_dtype_skip_layers ? kv_layout_native : kv_layout);
         return {
             {{layout.key.data_leading_extent, layout.key.data_dtype},
              {layout.value.data_leading_extent, layout.value.data_dtype},
@@ -4117,8 +4125,9 @@ struct Executor::Impl {
     // or a tensor-parallel rank's).
     [[nodiscard]] std::uint64_t kv_plane_bytes(std::size_t plane, std::uint64_t page_tokens,
                                                std::uint64_t count, std::uint64_t heads = 0,
-                                               bool draft = false) const {
-        const auto [leading, dtype] = kv_planes(draft)[plane];
+                                               bool draft = false,
+                                               std::uint32_t layer = UINT32_MAX) const {
+        const auto [leading, dtype] = kv_planes(draft, layer)[plane];
         return std::uint64_t(leading) * page_tokens *
                (heads != 0 ? heads : config.num_key_value_heads) * count * dtype_size(dtype);
     }
@@ -4128,12 +4137,13 @@ struct Executor::Impl {
     template <class Data>
     [[nodiscard]] PagedKVLayerView kv_view(Data&& data, std::int32_t page_tokens,
                                            std::int32_t count, void* table, std::int32_t entries,
-                                           std::int32_t heads = 0, bool draft = false) const {
+                                           std::int32_t heads = 0, bool draft = false,
+                                           std::uint32_t layer = UINT32_MAX) const {
         if (heads == 0) { heads = static_cast<std::int32_t>(config.num_key_value_heads); }
         PagedKVLayerView cache{};
         Tensor* targets[4] = {&cache.k_pages, &cache.v_pages, &cache.k_scale_pages,
                               &cache.v_scale_pages};
-        const auto planes  = kv_planes(draft);
+        const auto planes  = kv_planes(draft, layer);
         for (std::size_t i = 0; i < planes.size(); ++i) {
             if (planes[i].first == 0) { continue; }
             *targets[i] =
@@ -4142,7 +4152,10 @@ struct Executor::Impl {
         cache.block_table  = Tensor(table, DType::I32, {entries});
         cache.head_dim     = static_cast<std::int32_t>(config.head_dim);
         cache.num_kv_heads = heads;
-        cache.storage      = draft ? draft_kv_layout.storage : options.kv_cache;
+        cache.storage      = draft ? draft_kv_layout.storage
+                                   : (layer < options.kv_dtype_skip_layers
+                                          ? KvCacheStorage::BFloat16
+                                          : options.kv_cache);
         return cache;
     }
 
@@ -4644,8 +4657,9 @@ struct Executor::Impl {
         if (fit_residency || fit_pool) {
             std::uint64_t whole = 0;
             each_attention_state([&](LayerState& state, std::size_t, std::uint32_t heads) {
-                for (std::size_t i = 0; i < kv_planes().size(); ++i) {
-                    whole += kv_plane_bytes(i, kPagedKVPageSize, pages, heads, state.draft);
+                for (std::size_t i = 0; i < kv_planes(state.draft, state.layer).size(); ++i) {
+                    whole += kv_plane_bytes(i, kPagedKVPageSize, pages, heads, state.draft,
+                                            state.layer);
                 }
             });
             // A shared context store keeps its pages once for every sequence.
@@ -4730,10 +4744,11 @@ struct Executor::Impl {
         std::uint64_t slot = 0, fixed = 0;
         for (SequenceState& sequence : sequences) {
             const bool holder = !shared || &sequence == &sequences.front();
-            each_attention_state_of(sequence, [&](LayerState&, std::size_t, std::uint32_t heads) {
+            each_attention_state_of(sequence, [&](LayerState& state, std::size_t, std::uint32_t heads) {
                 for (std::size_t i = 0; holder && i < planes.size(); ++i) {
                     if (planes[i].first == 0) { continue; }
-                    slot += kv_plane_bytes(i, ops::kKvStreamPageTokens, 1, heads);
+                    slot += kv_plane_bytes(i, ops::kKvStreamPageTokens, 1, heads, state.draft,
+                                           state.layer);
                     fixed += kGranule;
                 }
                 if (holder) { slot += 5 * sizeof(std::int32_t); }
@@ -4778,11 +4793,12 @@ struct Executor::Impl {
     void allocate_attention_kv(LayerState& state, std::size_t rank, std::uint32_t heads,
                                const LayerState* pool_owner = nullptr, std::int32_t index = 0) {
         std::uint64_t device_kv = 0, bytes = 0;
-        const auto planes = kv_planes(state.draft);
+        const auto planes = kv_planes(state.draft, state.layer);
         for (std::size_t i = 0; i < planes.size(); ++i) {
             if (planes[i].first == 0) { continue; }
             KvPlane& plane = state.kv[i];
-            plane.bytes    = kv_plane_bytes(i, kPagedKVPageSize, pages, heads, state.draft);
+            plane.bytes    = kv_plane_bytes(i, kPagedKVPageSize, pages, heads, state.draft,
+                                            state.layer);
             const auto bytes_needed =
                 state.backing ? plane.bytes / pages * kv_physical_pages() : plane.bytes;
             if (state.backing && state.slot != 0) {
@@ -4803,7 +4819,8 @@ struct Executor::Impl {
                     state.pool_at[i] = pool_owner->pool_at[i];
                 } else {
                     const auto pooled =
-                        kv_plane_bytes(i, ops::kKvStreamPageTokens, stream_slots, heads);
+                        kv_plane_bytes(i, ops::kKvStreamPageTokens, stream_slots, heads,
+                                       state.draft, state.layer);
                     // A pool the sequences share stays whole: any of them may take any slot.
                     state.pool[i]    = pool_owner == nullptr ? context_buffer(pooled, rank)
                                                              : ElasticBuffer(pooled);
@@ -4884,7 +4901,8 @@ struct Executor::Impl {
         const auto count = state.backing ? kv_physical_pages() : std::uint64_t(pages);
         PagedKVLayerView view = kv_view([&](std::size_t i) { return state.kv[i].p; },
                                         kPagedKVPageSize, static_cast<std::int32_t>(count), table,
-                                        static_cast<std::int32_t>(pages), heads, state.draft);
+                                        static_cast<std::int32_t>(pages), heads, state.draft,
+                                        state.layer);
         if (state.edges.p != nullptr) {
             view.edges.keys       = static_cast<std::uint8_t*>(state.edges.p);
             view.edges.values     = view.edges.keys + state.edges.bytes / 2;
@@ -5123,6 +5141,7 @@ struct Executor::Impl {
         const auto layer_state = [&](const LayerPlan& plan, std::size_t i, std::uint32_t s) {
             RankBinding bind(device, plan.rank);
             LayerState state;
+            state.layer = plan.layer;
             if (plan.gdn) {
                 const auto slot = static_cast<std::int32_t>(s);
                 state.ssm       = ranks[plan.rank].gdn->recurrent_slot(gdn_local[i], slot);
@@ -5674,7 +5693,11 @@ struct Executor::Impl {
                                  widths, model.info().expert_counts);
         cache = std::make_unique<ExpertCache>(device, std::move(cache_layers), bytes,
                                               profile ? &*profile : nullptr,
-                                              expert.size() > text_experts(), ExpertTierOptions{},
+                                              expert.size() > text_experts(),
+                                              ExpertTierOptions{
+                                                  .policy = options.expert_cache_classlru
+                                                                ? ExpertTierOptions::Policy::ClassLRU
+                                                                : ExpertTierOptions::Policy::Count},
                                               expert_files.get());
         for (std::size_t r = 0; r < bytes.size(); ++r) {
             memory.ranks[r].expert_cache_bytes += cache->base_bytes(r);

@@ -609,6 +609,7 @@ ConstructedQwen4Exp construct_qwen4_exp(EngineOptions& options, DeviceContext& d
     executor.nvfp4_tc            = !options.nvfp4_w4a8_int;
     executor.expert_cache_bytes =
         options.expert_cache_bytes.value_or(models::qwen4_exp::ExecutorOptions::kAutoExpertCache);
+    executor.expert_cache_classlru = options.expert_cache_classlru;
     // Flash-Next and Edge0 keep their graphs with host or disk experts on every driver: Edge0's
     // host experts served with them on Windows (#357).
     executor.cuda_graphs = options.cuda_graph_mode != CudaGraphMode::Off;
@@ -621,6 +622,7 @@ ConstructedQwen4Exp construct_qwen4_exp(EngineOptions& options, DeviceContext& d
     }
     executor.vision_max_merged_tokens = options.vision_max_merged_tokens;
     executor.kv_cache                 = options.kv_cache;
+    executor.kv_dtype_skip_layers     = options.kv_dtype_skip_layers;
     executor.image_blocks             = options.context_cache.enabled &&
                                          options.context_cache.host_cache_sharing.value();
     // Host and disk experts trade device KV for expert slots by default; device experts stream it

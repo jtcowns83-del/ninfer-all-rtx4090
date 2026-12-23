@@ -431,6 +431,7 @@ int main(int argc, char** argv) {
         engine_options.ngram_table                   = cli.ngram_table;
         engine_options.kv_resident_positions         = cli.kv_resident_positions;
         engine_options.expert_cache_bytes            = cli.expert_cache_bytes;
+        engine_options.expert_cache_classlru         = cli.expert_cache_classlru;
         engine_options.hybrid_experts                = cli.hybrid_experts;
         engine_options.max_context              = cli.max_context;
         engine_options.kv_capacity              = cli.kv_capacity;
@@ -438,6 +439,7 @@ int main(int argc, char** argv) {
         engine_options.prefill_chunk            = cli.prefill_chunk;
         engine_options.kv_cache                 = cli.kv_cache;
         engine_options.kv_cache_automatic       = cli.kv_cache_automatic;
+        engine_options.kv_dtype_skip_layers     = cli.kv_dtype_skip_layers;
         engine_options.loop_kv                  = cli.loop_kv;
         engine_options.loop_depth               = cli.loop_depth;
         engine_options.speculative              = cli.speculative;

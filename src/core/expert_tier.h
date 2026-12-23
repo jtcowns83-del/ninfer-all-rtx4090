@@ -45,6 +45,11 @@ struct ExpertTierOptions {
     float min_gain      = 2.0F;
     float min_count     = 2.0F;
     float gain_ratio    = 1.5F;
+    // Count: eviction by decayed route count (the default). ClassLRU (ik_llama.cpp / llama.cpp):
+    // experts rank into eight classes by a decaying CRF score (count, decayed per pass as the
+    // half-life proxy), eviction takes the coldest class first, then the lowest score in it.
+    enum class Policy : std::uint8_t { Count, ClassLRU };
+    Policy policy = Policy::Count;
 };
 
 class ExpertTier {

@@ -6,6 +6,32 @@
 
 namespace ninfer {
 
+namespace {
+
+// ClassLRU class of a CRF score: 0..7 by log2 buckets (score 1 -> class 1, 2 -> 2, 4 -> 3, ...).
+std::uint32_t classlru_class(float score) {
+    std::uint32_t cls = 0;
+    while (cls < 7 && score >= float(1U << cls)) { ++cls; }
+    return cls;
+}
+
+// Ordering key for cold (victim) lists: ascending = coldest first. Count orders by score alone;
+// ClassLRU orders by class first (each class doubles eviction age), then by score within it.
+float victim_key(const ExpertTierOptions& options, float score) {
+    return options.policy == ExpertTierOptions::Policy::ClassLRU
+               ? float(classlru_class(score)) * 1.0e6F + score
+               : score;
+}
+
+// Ordering key for hot (candidate) lists: ascending = hottest first.
+float candidate_key(const ExpertTierOptions& options, float score) {
+    return -(options.policy == ExpertTierOptions::Policy::ClassLRU
+                 ? float(classlru_class(score)) * 1.0e6F + score
+                 : score);
+}
+
+} // namespace
+
 ExpertTier::ExpertTier(std::vector<std::uint32_t> experts, std::vector<std::uint32_t> pools,
                        ExpertTierOptions options)
     : options_(options), experts_(std::move(experts)), pools_(std::move(pools)) {
@@ -125,7 +151,7 @@ void ExpertTier::refresh_cold() {
     for (auto& list : cold_) { list.clear(); }
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         if (entries_[i].state == State::Held) {
-            cold_[pools_[layer_of_[i]]].emplace_back(entries_[i].count, i);
+            cold_[pools_[layer_of_[i]]].emplace_back(victim_key(options_, entries_[i].count), i);
         }
     }
     // Most passes admit a few misses: the coldest few hundred serve every scan of a pass.
@@ -181,9 +207,9 @@ std::vector<ExpertTier::Swap> ExpertTier::round_swaps(std::size_t cap) const {
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         const std::uint32_t pool = pools_[layer_of_[i]];
         if (entries_[i].state == State::Held) {
-            victims[pool].emplace_back(entries_[i].count, i);
+            victims[pool].emplace_back(victim_key(options_, entries_[i].count), i);
         } else if (entries_[i].state == State::Out && entries_[i].count >= options_.min_count) {
-            candidates[pool].emplace_back(-entries_[i].count, i);
+            candidates[pool].emplace_back(candidate_key(options_, entries_[i].count), i);
         }
     }
     const auto split = [&](std::size_t i) {
@@ -222,7 +248,14 @@ std::vector<ExpertTier::Swap> ExpertTier::end_pass() {
     if (options_.every != 0 && ++passes_ >= options_.every) {
         passes_ = 0;
         result = round_swaps(options_.swaps);
-        for (auto& entry : entries_) { entry.count *= options_.decay; }
+        for (auto& entry : entries_) {
+            // ClassLRU: hotter classes decay slower, so a hot expert holds its class
+            // longer than a cold one (ik_llama.cpp); the count policy decays uniformly.
+            entry.count *= options_.policy == ExpertTierOptions::Policy::ClassLRU
+                               ? options_.decay +
+                                     (1.0F - options_.decay) * float(classlru_class(entry.count)) / 7.0F * 0.5F
+                               : options_.decay;
+        }
     }
     refresh_cold();
     return result;

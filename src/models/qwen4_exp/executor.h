@@ -80,6 +80,9 @@ struct ExecutorOptions {
     // experts only).
     static constexpr std::uint64_t kAutoExpertCache = ~std::uint64_t{0};
     std::uint64_t expert_cache_bytes                = kAutoExpertCache;
+    // Expert cache eviction policy: ClassLRU (eight decaying-CRF classes) instead of the
+    // default count policy (--expert-cache-policy classlru).
+    bool expert_cache_classlru = false;
     HybridExpertOptions hybrid_experts;
     std::int32_t normalization_top = 0; // token-alpha denominator, zero uses the selected count
     // Decode steps (one token), verifications of up to eight tokens (and a context lookup's widest
@@ -94,6 +97,9 @@ struct ExecutorOptions {
     // How the sparse-attention layers store their paged KV: any storage kv_cache_append writes
     // for two heads of 256.
     KvCacheStorage kv_cache = KvCacheStorage::BFloat16;
+    // The first this many sparse-attention layers keep BF16 KV while the rest use kv_cache
+    // (--kv-dtype-skip-layers, vLLM-style): early layers are the most quantization-sensitive.
+    std::uint32_t kv_dtype_skip_layers = 0;
     // The Gated DeltaNet layers' recurrent state between steps in FP16 instead of FP32
     // (--gdn-state-fp16): half the bytes of a sequence's slot, its snapshots and its images. The
     // recurrence computes in FP32 either way.

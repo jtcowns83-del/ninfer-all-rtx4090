@@ -1,0 +1,114 @@
+{
+  "unit": {
+    "rc": 0,
+    "output_tail": "Test project /tmp/ninfer-build\n    Start  8: ninfer_expert_tier_test\n1/5 Test  #8: ninfer_expert_tier_test ..........   Passed    0.12 sec\n    Start 19: ninfer_disk_kv_bridge_test\n2/5 Test #19: ninfer_disk_kv_bridge_test .......   Passed    0.12 sec\n    Start 20: ninfer_radix_prefix_cache_test\n3/5 Test #20: ninfer_radix_prefix_cache_test ...   Passed    0.09 sec\n    Start 90: ninfer_cli_options_test\n4/5 Test #90: ninfer_cli_options_test ..........   Passed    0.08 sec\n    Start 97: ninfer_serve_options_test\n5/5 Test #97: ninfer_serve_options_test ........   Passed    0.15 sec\n\n100% tests passed, 0 tests failed out of 5\n\nTotal Test time (real) =   0.57 sec"
+  },
+  "speed": [
+    {
+      "config": "baseline",
+      "args": "(baseline)",
+      "load_seconds": 6.0,
+      "ram_used_mib_before": 11932,
+      "ram_used_mib_peak": 12946,
+      "vram_used_mib_before": 0,
+      "vram_used_mib_peak": 18606,
+      "warm_ok": true,
+      "short": {
+        "prompt_n": 6,
+        "cache_n": 24,
+        "prefill_tok_s": 413.3765339369733,
+        "decode_tok_s": 251.01615618709016,
+        "predicted_n": 23
+      },
+      "long": {
+        "prompt_n": 2417,
+        "cache_n": 0,
+        "prefill_tok_s": 13844.091688485623,
+        "decode_tok_s": 290.4654058126034,
+        "predicted_n": 128
+      },
+      "long_second_run": null
+    },
+    {
+      "config": "kv-dtype-skip-layers 4",
+      "args": "--kv-dtype-skip-layers 4",
+      "load_seconds": 6.0,
+      "ram_used_mib_before": 11775,
+      "ram_used_mib_peak": 12900,
+      "vram_used_mib_before": 0,
+      "vram_used_mib_peak": 18614,
+      "warm_ok": true,
+      "short": {
+        "prompt_n": 6,
+        "cache_n": 24,
+        "prefill_tok_s": 163.37517870861993,
+        "decode_tok_s": 256.48316893324665,
+        "predicted_n": 20
+      },
+      "long": {
+        "prompt_n": 2417,
+        "cache_n": 0,
+        "prefill_tok_s": 14152.13764613824,
+        "decode_tok_s": 253.37496349156064,
+        "predicted_n": 128
+      },
+      "long_second_run": null
+    },
+    {
+      "config": "expert-cache-policy classlru",
+      "args": "--expert-cache-policy classlru",
+      "load_seconds": 6.0,
+      "ram_used_mib_before": 11954,
+      "ram_used_mib_peak": 13065,
+      "vram_used_mib_before": 0,
+      "vram_used_mib_peak": 18606,
+      "warm_ok": true,
+      "short": {
+        "prompt_n": 6,
+        "cache_n": 24,
+        "prefill_tok_s": 472.27992345916704,
+        "decode_tok_s": 258.54056132986966,
+        "predicted_n": 23
+      },
+      "long": {
+        "prompt_n": 2417,
+        "cache_n": 0,
+        "prefill_tok_s": 14309.66121068946,
+        "decode_tok_s": 282.2135526218857,
+        "predicted_n": 128
+      },
+      "long_second_run": null
+    },
+    {
+      "config": "radix + hot-ssd",
+      "args": "--disk-kv-path /mnt/e/ninfer-work/ninfer-steal-features/tests/kilo/disk_kv_test --disk-kv-restore --prefix-cache radix --kv-tiered hot-ssd",
+      "load_seconds": 6.0,
+      "ram_used_mib_before": 11889,
+      "ram_used_mib_peak": 13050,
+      "vram_used_mib_before": 0,
+      "vram_used_mib_peak": 18606,
+      "warm_ok": true,
+      "short": {
+        "prompt_n": 6,
+        "cache_n": 24,
+        "prefill_tok_s": 445.67228810455356,
+        "decode_tok_s": 254.14963686002417,
+        "predicted_n": 23
+      },
+      "long": {
+        "prompt_n": 2417,
+        "cache_n": 0,
+        "prefill_tok_s": 13737.737854053605,
+        "decode_tok_s": 289.1359879951102,
+        "predicted_n": 128
+      },
+      "long_second_run": {
+        "prompt_n": 6,
+        "cache_n": 2411,
+        "prefill_tok_s": 205.13344392077295,
+        "decode_tok_s": 288.2128767358733
+      }
+    }
+  ],
+  "model": "/home/sduser/ninfer-linux/models/Qwen4-35B-A3B-OS-Software-Heretic-V2-GSQ-RCO-IQ3_S-DFlash2-Q8_0-Vision-NInfer-v3.ninfer"
+}

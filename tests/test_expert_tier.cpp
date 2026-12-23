@@ -83,6 +83,50 @@ void tier_rounds() {
     require(pending.end_pass().empty(), "a pending expert is no candidate");
 }
 
+// ClassLRU ranks victims by decaying-CRF class first, and hotter classes decay slower
+// than cold ones, so a hot expert holds its class longer. Counts 2 and 3 share class 2,
+// so both policies take the 2; after a pass the 8 keeps a larger share of its count
+// than the 1 does, unlike the uniform count decay.
+void tier_classlru() {
+    using State = ExpertTier::State;
+    const auto with_policy = [](ExpertTierOptions::Policy policy) {
+        ExpertTierOptions options = plain(0);
+        options.policy            = policy;
+        return options;
+    };
+    const std::vector<unsigned char> busy(8, 0);
+    ExpertTier counted({8}, {0}, with_policy(ExpertTierOptions::Policy::Count));
+    counted.set(0, 0, State::Held);
+    counted.set(0, 1, State::Held);
+    counted.route(0, std::vector<std::int32_t>{0, 0, 1, 1, 1});
+    require(counted.end_pass().empty(), "classlru setup: no rounds at every = 0");
+    require(counted.admission_victim(0, 7, 6, busy).expert == 0,
+            "the count policy evicts the lower count first");
+    ExpertTier classed({8}, {0}, with_policy(ExpertTierOptions::Policy::ClassLRU));
+    classed.set(0, 0, State::Held);
+    classed.set(0, 1, State::Held);
+    classed.route(0, std::vector<std::int32_t>{0, 0, 1, 1, 1});
+    require(classed.end_pass().empty(), "classlru setup: no rounds at every = 0");
+    require(classed.admission_victim(0, 7, 6, busy).expert == 0,
+            "counts 2 and 3 share a class, so ClassLRU also takes the lower score");
+
+    // Per-class decay: with every = 1 a pass decays the 1 and the 8; the 8's share
+    // of its count survives better than the 1's, so their ratio grows.
+    ExpertTierOptions hot = plain(1);
+    hot.policy            = ExpertTierOptions::Policy::ClassLRU;
+    ExpertTier decayed({8}, {0}, hot);
+    decayed.route(0, std::vector<std::int32_t>{0, 1, 1, 1, 1, 1, 1, 1, 1});
+    (void)decayed.end_pass();
+    require(decayed.count(0, 1) / decayed.count(0, 0) > 8.0F,
+            "ClassLRU's hot class decays slower than its cold class");
+    ExpertTierOptions uniform = plain(1);
+    ExpertTier plain_decayed({8}, {0}, uniform);
+    plain_decayed.route(0, std::vector<std::int32_t>{0, 1, 1, 1, 1, 1, 1, 1, 1});
+    (void)plain_decayed.end_pass();
+    require(near(plain_decayed.count(0, 1) / plain_decayed.count(0, 0), 8.0F),
+            "the count policy decays every count by the same factor");
+}
+
 void tier_admission() {
     using State = ExpertTier::State;
     ExpertTier tier({8}, {0}, plain(0));
@@ -571,6 +615,7 @@ int main() {
     try {
         tier_rounds();
         tier_admission();
+        tier_classlru();
         tier_matches_whole_sort(1.0F);
         tier_matches_whole_sort(1.5F);
         tier_settle();

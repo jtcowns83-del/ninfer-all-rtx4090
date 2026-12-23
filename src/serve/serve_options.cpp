@@ -289,7 +289,10 @@ std::string serve_usage_text(const char* argv0) {
            "                                Gemma, Flint and DeepSeek-V4.1 allow 0 (layer\n"
            "                                banks only).\n"
            "                                Flash-Next GGUF caps slots including loans at N MiB.\n"
-           "                                Disk slots must hold one full layer call\n" +
+           "                                Disk slots must hold one full layer call\n"
+           "  --expert-cache-policy classlru|count\n"
+           "                                expert eviction: eight decaying-CRF classes\n"
+           "                                (classlru) or raw route count (count, default)\n" +
            std::string(ninfer::product::kHybridExpertHelp) +
            std::string(ninfer::product::kNgramTableHelp) +
            "  --no-cuda-graph               decode without CUDA Graphs (on by default)\n"
@@ -438,7 +441,9 @@ std::string serve_usage_text(const char* argv0) {
            "                                sk4v4, sk4v2 or sk2v2;\n"
            "                                fp16: Flash-Next, Gemma 4, Flint and Muse\n"
            "                                Glimmer; mxfp8: Inkling 2 (its default), Flint,\n"
-           "                                Muse Glimmer and Mistral 5 Nano\n" +
+           "                                Muse Glimmer and Mistral 5 Nano\n"
+           "  --kv-dtype-skip-layers N     first N sparse-attention layers keep BF16 KV\n"
+           "                                while the rest use --kv-dtype (Qwen4Exp only)\n" +
            std::string(product::kKvResidentHelp) + std::string(product::kLoopKvHelp) +
            std::string(product::kLoopDepthHelp) +
            "\n"
@@ -548,6 +553,12 @@ std::string serve_usage_text(const char* argv0) {
            "                                disk tier\n"
            "  --disk-kv-directstorage       read restores through DirectStorage (Windows\n"
            "                                builds with NINFER_DIRECTSTORAGE)\n"
+           "  --prefix-cache radix|hash     disk tier: index page digests in a radix tree\n"
+           "                                over token prefixes (radix) or probe by digest\n"
+           "                                (hash, default); needs --disk-kv-path\n"
+           "  --kv-tiered hot-ssd|none      disk tier: restores promote pages into a bounded\n"
+           "                                hot LRU in front of the SSD (hot-ssd) or not (none,\n"
+           "                                default); needs --disk-kv-path\n"
            "  --slot-save-path DIR          enable POST /slots/{id}?action=save|restore|erase,\n"
            "                                which writes a retained session to a file in DIR\n"
            "                                or restores one from it\n"
@@ -1353,6 +1364,28 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         if (product::switch_option(arg, "disk-kv-directstorage", [&](bool on) { options.context_cache.disk_kv_directstorage = on; })) {
             continue;
         }
+        if (arg == "--prefix-cache") {
+            const std::string mode = require_value("--prefix-cache");
+            if (mode == "radix") {
+                options.context_cache.disk_kv_radix = true;
+            } else if (mode == "hash") {
+                options.context_cache.disk_kv_radix = false;
+            } else {
+                throw std::invalid_argument("--prefix-cache must be radix or hash");
+            }
+            continue;
+        }
+        if (arg == "--kv-tiered") {
+            const std::string mode = require_value("--kv-tiered");
+            if (mode == "hot-ssd") {
+                options.context_cache.disk_kv_tiered_hot = true;
+            } else if (mode == "none") {
+                options.context_cache.disk_kv_tiered_hot = false;
+            } else {
+                throw std::invalid_argument("--kv-tiered must be hot-ssd or none");
+            }
+            continue;
+        }
         if (arg == "--context-cache-policy") {
             legacy_cache_flag        = "--context-cache-policy";
             const std::string policy = require_value("--context-cache-policy");
@@ -1553,6 +1586,17 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
             }
             continue;
         }
+        if (arg == "--expert-cache-policy") {
+            const std::string policy = require_value("--expert-cache-policy");
+            if (policy == "classlru") {
+                options.expert_cache_classlru = true;
+            } else if (policy == "count") {
+                options.expert_cache_classlru = false;
+            } else {
+                throw std::invalid_argument("invalid expert-cache-policy: " + policy);
+            }
+            continue;
+        }
         if (product::parse_hybrid_expert_option(arg, options.hybrid_experts,
                                                [&] { return require_value(arg.c_str()); })) {
             continue;
@@ -1610,6 +1654,11 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
         if (arg == "--kv-dtype") {
             options.kv_cache  = parse_kv_dtype(require_value("--kv-dtype"));
             kv_dtype_explicit = true;
+            continue;
+        }
+        if (arg == "--kv-dtype-skip-layers") {
+            options.kv_dtype_skip_layers =
+                parse_nonnegative_int(require_value("--kv-dtype-skip-layers"), "kv-dtype-skip-layers");
             continue;
         }
         if (arg == "--spec") {
@@ -2356,10 +2405,13 @@ ServeOptions parse_serve_arguments(bool artifact_given, const std::vector<std::s
     }
     if (options.context_cache.disk_kv_path.empty() &&
         (options.context_cache.disk_kv_restore || options.context_cache.disk_kv_directstorage ||
+         options.context_cache.disk_kv_radix || options.context_cache.disk_kv_tiered_hot ||
          options.context_cache.disk_kv_capacity_bytes != 0)) {
         throw product::OptionConflict(
-            {"disk-kv-path", "disk-kv-restore", "disk-kv-directstorage", "disk-kv-gib"},
-            "--disk-kv-restore, --disk-kv-directstorage and --disk-kv-gib need --disk-kv-path");
+            {"disk-kv-path", "disk-kv-restore", "disk-kv-directstorage", "disk-kv-gib",
+             "prefix-cache", "kv-tiered"},
+            "--disk-kv-restore, --disk-kv-directstorage, --disk-kv-gib, --prefix-cache radix "
+            "and --kv-tiered hot-ssd need --disk-kv-path");
     }
     if (!options.devices.empty() && device_explicit) {
         throw std::invalid_argument("--device and --devices are mutually exclusive");

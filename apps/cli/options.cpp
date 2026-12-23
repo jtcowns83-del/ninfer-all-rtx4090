@@ -627,6 +627,15 @@ Options parse_arguments(const std::vector<std::string>& arguments,
                 options.expert_cache_bytes =
                     std::uint64_t(parse_u32(mib.c_str(), "expert-cache-mib", true)) << 20;
             }
+        } else if (arg == "--expert-cache-policy") {
+            const std::string policy = value(arg);
+            if (policy == "classlru") {
+                options.expert_cache_classlru = true;
+            } else if (policy == "count") {
+                options.expert_cache_classlru = false;
+            } else {
+                throw std::invalid_argument("invalid expert-cache-policy: " + policy);
+            }
         } else if (product::parse_hybrid_expert_option(arg, options.hybrid_experts,
                                                       [&] { return value(arg); })) {
         } else if (product::parse_ngram_table_option(arg, options.ngram_table,
@@ -640,6 +649,8 @@ Options parse_arguments(const std::vector<std::string>& arguments,
         } else if (arg == "--kv-dtype") {
             options.kv_cache   = parse_kv_cache(value(arg));
             kv_dtype_explicit  = true;
+        } else if (arg == "--kv-dtype-skip-layers") {
+            options.kv_dtype_skip_layers = parse_u32(value(arg), "kv-dtype-skip-layers");
         } else if (arg == "--spec") {
             options.speculative.backend = product::parse_speculative_backend(value(arg));
             spec_explicit               = true;

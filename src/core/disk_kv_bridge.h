@@ -12,6 +12,7 @@
 
 #include "core/direct_storage_reader.h"
 #include "core/disk_kv_store.h"
+#include "core/radix_prefix_cache.h"
 
 #include <atomic>
 #include <chrono>
@@ -21,9 +22,12 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ninfer {
@@ -43,6 +47,12 @@ struct SpillCompletion {
 
 using SpillTicket = std::shared_ptr<SpillCompletion>;
 
+struct RadixDigestHash {
+    std::size_t operator()(const std::pair<std::uint64_t, std::uint64_t>& key) const noexcept {
+        return std::hash<std::uint64_t>{}(key.first ^ (key.second + 0x9e3779b97f4a7c15ULL));
+    }
+};
+
 struct DiskKVBridgeStats {
     std::uint64_t spills         = 0;
     std::uint64_t spill_bytes    = 0;
@@ -52,6 +62,8 @@ struct DiskKVBridgeStats {
     std::uint64_t restore_misses = 0;
     std::uint64_t evicted_pages  = 0;
     std::uint64_t queue_drops    = 0;
+    std::uint64_t radix_hits     = 0; // prefix-cache radix matches (--prefix-cache radix)
+    std::uint64_t hot_hits       = 0; // restores served from the hot tier (--kv-tiered hot-ssd)
 };
 
 class DiskKVBridge {
@@ -67,6 +79,14 @@ public:
         // Restore consecutive pages through DirectStorage (Windows builds with
         // NINFER_DIRECTSTORAGE); a failed batch falls back to mapped reads.
         bool direct_storage = false;
+        // Radix-tree prefix index over stored page digests (--prefix-cache radix): contains()
+        // answers from the tree and restore_pages() records hot promotions.
+        bool use_radix = false;
+        std::size_t radix_max_nodes = 65536;
+        // Tiered hot+SSD (--kv-tiered hot-ssd): restores promote page ids into a bounded
+        // most-recently-used hot set; stats count hot hits.
+        bool tiered_hot = false;
+        std::size_t hot_capacity = 4096;
     };
 
     explicit DiskKVBridge(Options options);
@@ -113,6 +133,14 @@ public:
 
     // Drops a page that is indexed but unreadable, so later probes stop selecting it.
     bool drop_page(const DiskKVIdentity& id, DiskKVKind kind);
+
+    // Radix-tree prefix index over stored page digests (--prefix-cache radix). The bridge
+    // only knows digests, not tokens, so callers record token prefixes explicitly with
+    // radix_insert() after spilling; radix_match() is advisory -- the store read that
+    // follows is still authoritative.
+    void radix_insert(std::span<const std::int32_t> tokens, const DiskKVIdentity& id);
+    [[nodiscard]] std::optional<std::pair<std::size_t, DiskKVIdentity>> radix_match(
+        std::span<const std::int32_t> tokens) const;
 
     [[nodiscard]] bool contains(const DiskKVIdentity& id, DiskKVKind kind) const;
 
@@ -161,11 +189,24 @@ private:
                                             std::span<const DiskKVIdentity> ids,
                                             std::span<std::byte> destination) const;
 
+    // Promotes `id` into the hot LRU (tiered_hot only); returns true when it was already hot.
+    bool promote_hot(const DiskKVIdentity& id) const;
+
     Options options_;
     Family families_[3];
     std::unique_ptr<DirectStorageReader> direct_reader_;
     mutable std::mutex stats_mutex_;
     mutable DiskKVBridgeStats stats_;
+    mutable std::mutex radix_mutex_;
+    mutable RadixPrefixCache radix_;
+    mutable std::unordered_map<std::pair<std::uint64_t, std::uint64_t>, DiskKVIdentity,
+                               RadixDigestHash>
+        radix_ids_;
+    mutable std::mutex hot_mutex_;
+    mutable std::deque<DiskKVIdentity> hot_;
+    mutable std::unordered_map<DiskKVIdentity, std::deque<DiskKVIdentity>::iterator,
+                               DiskKVIdentityHash>
+        hot_index_;
     std::atomic<std::uint32_t> flush_pending_{0};
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
