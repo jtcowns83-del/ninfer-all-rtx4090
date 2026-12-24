@@ -1580,7 +1580,12 @@ struct Qwen4ExpCore::Impl {
                                             }),
                 profile,
                 [executor](std::uint32_t position) { return executor->image_bytes(position); },
-                {});
+                [executor] {
+                    if (!executor->synchronize_snapshot_streams()) {
+                        throw DeviceMemoryExhausted(
+                            "qwen4_exp snapshot: stream drain failed; retaining image pages");
+                    }
+                });
             lineages.resize(slots.size());
             host_refused = store.pin_reserve();
             if (pin_images_ahead) {
@@ -2177,16 +2182,29 @@ struct Qwen4ExpCore::Impl {
         const auto position = at != nullptr ? at->position : executor.position(s);
         if (position != tokens.size()) { return; } // the state holds other tokens
         store.trim(lineages[s], executor.take_image_floor(s));
-        const auto bytes = store.put(
-            tokens, media, path, position, lineages[s],
-            [&](std::span<std::byte* const> pages, std::size_t page_bytes, std::size_t first) {
-                return executor.save_image(s, at, pages, page_bytes, first);
-            },
-            ImageAdmission::BestEffort, executor.lora_key(s));
+        // The store moves the image out of device memory; timing it is what makes the
+        // telemetry's state d2h seconds a measurement instead of a zero.
+        const auto store_started = Clock::now();
+        std::optional<std::uint64_t> bytes;
+        try {
+            bytes = store.put(
+                tokens, media, path, position, lineages[s],
+                [&](std::span<std::byte* const> pages, std::size_t page_bytes, std::size_t first) {
+                    return executor.save_image(s, at, pages, page_bytes, first);
+                },
+                ImageAdmission::BestEffort, executor.lora_key(s));
+        } catch (const DeviceMemoryExhausted&) {
+            // The context image is a cache entry, not part of the request's result. A transient
+            // CUDA allocation failure while copying it must leave the request running.
+            return;
+        }
+        const double store_seconds =
+            std::chrono::duration<double>(Clock::now() - store_started).count();
         if (!bytes) { return; }
         std::lock_guard lock(stats_mutex);
         stats.state_d2h_count += 1;
         stats.state_d2h_bytes += *bytes;
+        stats.state_d2h_seconds += store_seconds;
         stats.host_kv_occupied_bytes = store.host_used();
     }
 
@@ -2215,18 +2233,42 @@ struct Qwen4ExpCore::Impl {
     bool restore_stored(std::uint32_t s, const std::vector<TokenId>& tokens,
                         const std::vector<MediaMark>& media, const ContextImageIdentity& identity) {
         auto& executor   = *instance.executor;
+        if (executor.shared_context()) { hold_context(s, static_cast<std::uint32_t>(tokens.size())); }
+        // Mirror of the store's timing: the load moves the image back into device memory.
+        const auto load_started = Clock::now();
         std::uint64_t copied = 0;
-        const auto bytes     = store.load(
-            tokens, media, lineages[s],
-            [&](const models::qwen4_exp::SequenceImage& header, std::span<std::byte* const> pages,
-                std::size_t page_bytes) {
-                copied = executor.load_image(s, header, pages, page_bytes);
-            },
-            identity);
+        std::optional<std::uint64_t> bytes;
+        try {
+            bytes = store.load(
+                tokens, media, lineages[s],
+                [&](const models::qwen4_exp::SequenceImage& header, std::span<std::byte* const> pages,
+                    std::size_t page_bytes) {
+                    copied = executor.load_image(s, header, pages, page_bytes);
+                },
+                identity);
+        } catch (const DeviceMemoryReleaseUnsafe&) {
+            // The copy stream was not confirmed quiescent. Reset the sequence but retain the
+            // store image and its pages: they may still be read by the outstanding copies.
+            executor.reset(s);
+            return false;
+        } catch (const DeviceMemoryExhausted&) {
+            // A partially restored sequence cannot be reused; reset it and let the request
+            // prefill normally. Drop the image so a persistent allocation failure is not retried
+            // on every prompt.
+            executor.reset(s);
+            store.drop_if([&](const Store::Image& image) {
+                return image.tokens == tokens && image.media == media &&
+                       Store::identity_of(image.header) == identity;
+            });
+            return false;
+        }
+        const double load_seconds =
+            std::chrono::duration<double>(Clock::now() - load_started).count();
         if (!bytes) { return false; }
         std::lock_guard lock(stats_mutex);
         stats.state_h2d_count += 1;
         stats.state_h2d_bytes += copied;
+        stats.state_h2d_seconds += load_seconds;
         stats.host_kv_occupied_bytes = store.host_used();
         return true;
     }
