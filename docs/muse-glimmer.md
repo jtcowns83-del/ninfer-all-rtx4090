@@ -1,5 +1,25 @@
 # Muse Glimmer 1.5
 
+
+## Muse SM89 fused SwiGLU (spk-c v0.1.29, b336d7775)
+
+The SM89 IQ4_XS prefill path can use a width-sliced 19,968-row MLP, reusing the quantized
+input across 4,096 + 4 × 3,968 rows. On eligible 512- or 1,024-token planes the gate and up
+projections share a CTA launch and the Up epilogue directly emits the BF16-rounded,
+q8_1-quantized SwiGLU activation. The dispatch requires an SM89 device, the qualified
+synchronous J128/I128 geometry, no stream-K fixup, and no shared activation scales; other
+geometries and architectures keep the standard projection and activation path.
+Use `configs/muse-sm89-unlock.ini` for the measured 200K configuration. No experimental
+decode setting or GPU firmware unlock is required for the fused prefill path.
+
+**Experimental decode only:** `NINFER_MUSE_DECODE_SPLITS_FULL=80` reduces the full-attention split
+count on the RTX 4090 from the default 128. It changes floating-point reduction boundaries,
+can change generated tokens and speculative acceptance, and is not lossless. The environment
+variable is unset by default; only decimal values between 1 and the device's default split
+count are accepted. Leave it unset for the standard numerics and coding work.
+
+Use `configs/muse-sm89-unlock.ini` for the measured 200K configuration (restored by this cherry-pick; steal-4 predates that file).
+
 [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) is Meta's dense
 30-billion-parameter model that reads text, images and video (`MuseGlimmerForConditionalGeneration`,
 released on 2026-12-18 under Apache-2.0). NInfer runs it on one CUDA GPU from Meta's
