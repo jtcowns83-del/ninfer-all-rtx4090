@@ -81,9 +81,10 @@ def chat(port, prompt, max_tokens=128):
                      {"messages": [{"role": "user", "content": prompt}],
                       "max_tokens": max_tokens, "temperature": 0}, timeout=900)
 
-def run_config(name, binary, model, port, extra_args, disk_dir=None):
+def run_config(name, binary, model, port, extra_args, disk_dir=None, no_ngram=True):
     args = [str(binary), str(model), "--port", str(port), "--max-concurrency", "1",
-            "--no-ngram-table", "--kv-dtype", "int8", *extra_args]
+            *(["--no-ngram-table"] if no_ngram else []),
+            "--kv-dtype", "int8", *extra_args]
     ram0, vram0 = mem_used_mib(), vram_used_mib()
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

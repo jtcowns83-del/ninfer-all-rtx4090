@@ -16,12 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_kilo_tests import find_binary, run_config
 
 MODELS = [
-    "Qwen4-35B-A3B-OS-Software-Heretic-V2-GSQ-RCO-IQ3_S-DFlash2-Q8_0-Vision-NInfer-v3.ninfer",
-    "Qwen4-35B-A3B-Heretic-V3-GSQ-RCO-IQ3_S-DFlash2-Q8_0-Vision-MTP-NInfer-v4.ninfer",
-    "Qwen4-Engram-IQ4_NL.ninfer",
-    "Qwen4-Engram-Q8_0.ninfer",
-    "Muse-Glimmer-1.5-30B-Uncensored-NVFP4-ninferall-v4.ninfer",
-    "NemoChonk-Nano-95B-A7B-Uncensored-MXFP4-ninferall-v4.ninfer",
+    {"label": "Qwen4 V2", "file": "Qwen4-35B-A3B-OS-Software-Heretic-V2-GSQ-RCO-IQ3_S-DFlash2-Q8_0-Vision-NInfer-v3.ninfer"},
+    {"label": "Qwen4 V3", "file": "Qwen4-35B-A3B-Heretic-V3-GSQ-RCO-IQ3_S-DFlash2-Q8_0-Vision-MTP-NInfer-v4.ninfer"},
+    {"label": "Qwen4 V2 + Engram IQ4_NL", "file": "Qwen4-35B-A3B-OS-Software-Heretic-V2-GSQ-RCO-IQ3_S-DFlash2-Q8_0-Vision-NInfer-v3.ninfer",
+     "extra": ["--ngram-table", "/home/sduser/ninfer-linux/models/Qwen4-Engram-IQ4_NL.ninfer"], "no_ngram": False},
+    {"label": "Qwen4 V2 + Engram Q8_0", "file": "Qwen4-35B-A3B-OS-Software-Heretic-V2-GSQ-RCO-IQ3_S-DFlash2-Q8_0-Vision-NInfer-v3.ninfer",
+     "extra": ["--ngram-table", "/home/sduser/ninfer-linux/models/Qwen4-Engram-Q8_0.ninfer"], "no_ngram": False},
+    {"label": "Muse Glimmer", "file": "Muse-Glimmer-1.5-30B-Uncensored-NVFP4-ninferall-v4.ninfer"},
+    {"label": "NemoChonk", "file": "NemoChonk-Nano-95B-A7B-Uncensored-MXFP4-ninferall-v4.ninfer",
+     "extra": ["--expert-residency", "host", "--expert-cache-mib", "10500", "--expert-host-mib", "36864", "--expert-locked-mib", "10000"]},
 ]
 ALL = ["--kv-dtype-skip-layers", "4", "--expert-cache-policy", "classlru",
        "--disk-kv-path", str(Path(__file__).resolve().parent / "disk_kv_all"),
@@ -31,18 +34,19 @@ def main():
     binary = find_binary(None)
     d = Path.home() / "ninfer-linux/models"
     out = []
-    for name in MODELS:
-        model = d / name
+    for spec in MODELS:
+        name, model = spec["label"], d / spec["file"]
+        extra = spec.get("extra", []); no_ngram = spec.get("no_ngram", True)
         if not model.exists():
             out.append({"model": name, "error": "missing"}); continue
         disk = Path(__file__).resolve().parent / "disk_kv_all"
         shutil.rmtree(disk, ignore_errors=True)
         try:
-            base = run_config("baseline", binary, model, 8090, [])
+            base = run_config("baseline", binary, model, 8090, extra, no_ngram=no_ngram)
         except Exception as e:
             out.append({"model": name, "baseline_error": str(e)}); continue
         try:
-            allf = run_config("all-features", binary, model, 8090, ALL, disk)
+            allf = run_config("all-features", binary, model, 8090, extra + ALL, disk, no_ngram=no_ngram)
         except Exception as e:
             out.append({"model": name, "baseline": base, "all_features_error": str(e)}); continue
         def pct(a, b): return round(100.0 * (a - b) / b, 1) if a and b else None

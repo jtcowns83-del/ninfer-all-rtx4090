@@ -4881,11 +4881,21 @@ struct Executor::Impl {
             }
             if (heads == 0) { continue; }
             RankBinding bind(device, rank.rank);
-            const auto planes = kv_planes();
+            // With --kv-dtype-skip-layers the first layers stage in BF16; size for the
+            // largest (native) view so every layer fits, and always allocate all four
+            // planes: an int8 layer needs scale planes the native view has none of.
+            const auto planes = options.kv_dtype_skip_layers != 0 ? kv_planes(false, 0) : kv_planes();
             for (std::size_t i = 0; i < planes.size(); ++i) {
-                if (planes[i].first == 0 || rank.media_workspace) { continue; }
-                rank.kv_staging[i] =
-                    context_buffer(kv_plane_bytes(i, kPagedKVPageSize, pages, heads), rank.rank);
+                if (rank.media_workspace) { continue; }
+                const std::int32_t leading = std::max(planes[i].first, kv_planes()[i].first);
+                if (leading == 0) { continue; }
+                const auto& main_plane = kv_planes()[i];
+                const DType dtype = dtype_size(planes[i].second) >= dtype_size(main_plane.second)
+                                        ? planes[i].second
+                                        : main_plane.second;
+                const std::uint64_t bytes = std::uint64_t(leading) * kPagedKVPageSize * heads *
+                                            std::uint64_t(pages) * dtype_size(dtype);
+                rank.kv_staging[i] = context_buffer(bytes, rank.rank);
                 rank.stage_planes[i] = rank.kv_staging[i].p;
                 memory.ranks[rank.rank].workspace_bytes += rank.kv_staging[i].bytes;
             }
@@ -7500,7 +7510,7 @@ struct Executor::Impl {
                 if (rank.kv_staged == &state) { rank.kv_staged = nullptr; }
                 read = kv_view([&](std::size_t i) { return state.pool_at[i]; },
                                ops::kKvStreamPageTokens, static_cast<std::int32_t>(stream_slots),
-                               state.map.table, state.map.blocks);
+                               state.map.table, state.map.blocks, 0, state.draft, state.layer);
             }
             qsa_part_wide(a, state, rank, part, t, in, cache, read, streamed, ko, v3, index);
             return;
@@ -7547,7 +7557,8 @@ struct Executor::Impl {
                            (tensor() ? rank.kv_staged_end == in.first : rank.kv_staged_end >= in.first)) {
                     const PagedKVLayerView staged =
                         kv_view([&](std::size_t i) { return rank.stage_planes[i]; },
-                                kPagedKVPageSize, paged_count, rank.block_table.p, paged_count, nk);
+                                kPagedKVPageSize, paged_count, rank.block_table.p, paged_count, nk,
+                                state.draft, state.layer);
                     ops::kv_cache_append(ko, v3, positions, staged, s);
                     rank.kv_staged_end = in.first + std::uint32_t(n);
                 }
@@ -7574,11 +7585,11 @@ struct Executor::Impl {
             if (rank.kv_staged == &state) { rank.kv_staged = nullptr; }
             read = kv_view([&](std::size_t i) { return state.pool_at[i]; },
                            ops::kKvStreamPageTokens, static_cast<std::int32_t>(stream_slots),
-                           state.map.table, state.map.blocks, nk);
+                           state.map.table, state.map.blocks, nk, state.draft, state.layer);
         } else if (streamed) {
             if (!selective) { stage(state, rank, in.first); }
             read = kv_view([&](std::size_t i) { return rank.stage_planes[i]; }, kPagedKVPageSize,
-                           paged_count, rank.block_table.p, paged_count, nk);
+                           paged_count, rank.block_table.p, paged_count, nk, state.draft, state.layer);
             if (!selective) {
                 ops::kv_cache_append(ko, v3, positions, read, s);
                 rank.kv_staged_end = in.first + std::uint32_t(n);
