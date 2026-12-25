@@ -78,7 +78,7 @@ import torch
 
 from tools.artifact.formats import GGUF_FORMATS_BY_TYPE
 
-from .gguf_blocks import bf16_source, block_source
+from .gguf_blocks import bf16_source, block_source, dequantize_blocks
 from .methods import cast_direct, import_encoded, mxfp8_absmax, nvfp4_absmax
 from .resources import token_domain
 from .sources.gguf import TYPE_BF16, GGUFFile
@@ -751,15 +751,26 @@ def build_model(base: SafetensorsSource, *, vision: bool = False,
         def text_matrix(name, prefix, shape, inputs=(), padded=None):
             select = interleaved if prefix.endswith((".q_proj", ".k_proj")) else None
             source = gguf_matrix(gguf, names[prefix], shape, select=select, rows=padded)
+            if name == "text/token_embedding" and source.read_encoded is not None:
+                # The embedding reads BF16 words; a block-quantised token table (e.g. IQ4_XS)
+                # is decoded to FP32 and stored as BF16, zero rows past the stored vocab.
+                values = dequantize_blocks(gguf.info(names[prefix]).type_id,
+                                           gguf.read_blocks(names[prefix], 0, shape[0]))
+                if values.shape != shape:
+                    raise ValueError(f"{names[prefix]}: decoded {tuple(values.shape)}, "
+                                     f"expected {shape}")
+                if padded is not None and padded > shape[0]:
+                    values = torch.cat([values, torch.zeros((padded - shape[0], shape[1]),
+                                                            dtype=values.dtype)])
+                source = array_source(values.to(torch.bfloat16), names[prefix] + "[BF16]")
+                add(name, (padded or shape[0], shape[1]), source, inputs, "text", "bf16")
+                return
             fmt = "bf16" if source.read_encoded is None else source.read_encoded(0, 1).format
             add(name, (padded or shape[0], shape[1]), source, inputs, "text", fmt)
 
         def text_gain(name, tensor, shape, centered):
             add(name, shape, gguf_gain(gguf, names[tensor], shape), (), "text", "fp32")
 
-    if gguf is not None and gguf.info("token_embd.weight").type_id != TYPE_BF16:
-        raise ValueError("a Muse Glimmer GGUF's token table must be BF16, the format the embedding "
-                         f"reads, not {gguf.info('token_embd.weight').type_name}")
     text_matrix("text/token_embedding", TEXT + "embed_tokens", (vocab, h), padded=rows)
     text_matrix("text/output_head", "lm_head", (vocab, h), ("text/final_hidden",), padded=rows)
     text_gain("text/final_norm", TEXT + "norm.weight", (h,), False)
