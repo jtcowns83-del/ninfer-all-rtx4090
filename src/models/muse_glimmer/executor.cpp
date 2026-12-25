@@ -1358,10 +1358,10 @@ struct Executor::Impl {
                    p.gate_up.parts[0].weight.qtype == p.gate_up.parts[1].weight.qtype &&
                    !gguf::matrix_shares_scales(gate_type, t) &&
                    // The ordinary unsliced path uses 512-column planes even for t=1024.
-                   gguf::matrix_fixup_bytes(gate_type, width, 512) == 0 &&
-                   gguf::matrix_fixup_bytes(gate_type, width, n) == 0 &&
-                   gguf::matrix_fixup_bytes(gate_type, 4096, n) == 0 &&
-                   gguf::matrix_fixup_bytes(gate_type, 3968, n) == 0;
+                   gguf::matrix_fixup_bytes(gate_type, width, 512, hidden) == 0 &&
+                   gguf::matrix_fixup_bytes(gate_type, width, n, hidden) == 0 &&
+                   gguf::matrix_fixup_bytes(gate_type, 4096, n, hidden) == 0 &&
+                   gguf::matrix_fixup_bytes(gate_type, 3968, n, hidden) == 0;
         }();
         const bool use_1024_plane = slice_width && t % 1024 == 0;
         if (slice_width) {
