@@ -716,7 +716,7 @@ void run_muse_fused_products_case(int rows, int k, int columns) {
     DeviceBuffer both(std::size_t(2) * rows * columns * sizeof(float));
     DeviceBuffer merged_gate(both.bytes);
     auto* plane = static_cast<float*>(both.p);
-    if (gguf::matrix_fixup_bytes(type, rows, columns) != 0) {
+    if (gguf::matrix_fixup_bytes(type, rows, columns, k) != 0) {
         throw std::runtime_error("Muse fused test must use fixup-free reference");
     }
     gguf::matrix_product(type, gate_weight.p, row_bytes, rows, k, activation.p, columns,
